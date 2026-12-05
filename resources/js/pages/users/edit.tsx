@@ -87,7 +87,15 @@ export default function EditUserPage() {
             post(route('users.update', user.id), {
                 forceFormData: true,
                 // add method override into submitted payload without mutating local data
-                transform: (payload: any) => ({ ...payload, _method: 'PATCH' }),
+                transform: (payload: any) => {
+                    const next: any = { ...payload, _method: 'PATCH' };
+                    // 固定休をすべてオフ（空配列）にした場合、FormData では空配列が送信されず
+                    // サーバー側で値をクリアできないため、クリア用フラグを付与する。
+                    if (!Array.isArray(next.preferred_week_days) || next.preferred_week_days.length === 0) {
+                        next.preferred_week_days_cleared = '1';
+                    }
+                    return next;
+                },
             } as any);
             return;
         }

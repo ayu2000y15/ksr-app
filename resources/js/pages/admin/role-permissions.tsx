@@ -46,6 +46,12 @@ export default function RolePermissionsPage() {
     const sharedPermissions = useMemo(() => page.props?.permissions || {}, [page.props?.permissions]);
     const memoSharedPermissions = useMemo(() => sharedPermissions, [sharedPermissions]);
     const currentUser = page.props?.auth?.user ?? null;
+    // システム管理者（スーパー管理者）判定: 複数の共有プロパティのいずれかで true なら全ロール表示
+    const isSuperAdmin = !!(
+        page.props?.auth?.isSuperAdmin ??
+        (page.props as any)?.['auth.isSuperAdmin'] ??
+        (sharedPermissions as any)?.is_system_admin
+    );
 
     useEffect(() => {
         fetchRoles(memoSharedPermissions as Record<string, Record<string, boolean>>, currentUser);
@@ -53,9 +59,9 @@ export default function RolePermissionsPage() {
     }, [memoSharedPermissions, currentUser]);
 
     const fetchRoles = async (perms: Record<string, Record<string, boolean>> | undefined, currentUser: AuthUser | null) => {
-        // If the user has any role-management or user-role-assignment viewing permissions, request full list
+        // システム管理者、または役割管理系の閲覧権限を持つ場合は全ロールを表示する
         const keysToCheck = ['role.viewAny', 'role.view', 'role.assign', 'role.update', 'user.view', 'user.update'];
-        const shouldRequestAll = !!perms && keysToCheck.some((k) => !!perms[k]);
+        const shouldRequestAll = isSuperAdmin || (!!perms && keysToCheck.some((k) => !!perms[k]));
 
         const res = await axios.get('/api/roles');
         const data = (res.data || []) as Role[];

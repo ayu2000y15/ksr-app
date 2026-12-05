@@ -804,10 +804,12 @@ class UserController extends Controller
 
         // Ensure preferred_week_days and preferred_week_days_count stored correctly
         $dirty = false;
-        if ($request->has('preferred_week_days')) {
-            $user->preferred_week_days = $request->preferred_week_days ? json_encode($request->preferred_week_days) : null;
-            $dirty = true;
-        }
+        // update() は編集フォーム専用のため、固定休は毎回この値で上書きする。
+        // 固定休をすべてオフにすると FormData では preferred_week_days がキーごと送られない
+        // （空配列は送信されない）ため、has() 判定では解除できない。filled() で判定し、
+        // 未送信・空の場合は null（＝固定休なし）としてクリアする。
+        $user->preferred_week_days = $request->filled('preferred_week_days') ? json_encode($request->preferred_week_days) : null;
+        $dirty = true;
         if ($request->has('preferred_week_days_count')) {
             $user->preferred_week_days_count = $request->preferred_week_days_count !== null && $request->preferred_week_days_count !== '' ? intval($request->preferred_week_days_count) : null;
             $dirty = true;

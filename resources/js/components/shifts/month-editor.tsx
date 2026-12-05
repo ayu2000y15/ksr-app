@@ -903,7 +903,7 @@ export default function MonthEditor({
                                 {users.map((u) => {
                                     const monthlyCounts = getMonthlyAttendanceCounts(u);
                                     return (
-                                        <div key={`user-${u.id}`} className="flex h-16 flex-col border-b bg-white p-2" style={{ maxWidth: '12rem' }}>
+                                        <div key={`user-${u.id}`} className="flex h-20 flex-col border-b bg-white p-2" style={{ maxWidth: '12rem' }}>
                                             {/* 1行目: ユーザー名 */}
                                             <div className="flex items-center">
                                                 <input
@@ -936,6 +936,19 @@ export default function MonthEditor({
                                                     </Link>
                                                 </span>
                                             </div>
+                                            {/* ロール */}
+                                            {Array.isArray((u as any).roles) && (u as any).roles.length > 0 && (
+                                                <div className="mt-0.5 flex flex-wrap gap-0.5">
+                                                    {((u as any).roles as Array<{ id: number; name: string }>).map((r) => (
+                                                        <span
+                                                            key={r.id}
+                                                            className="inline-block rounded bg-slate-100 px-1 py-[1px] text-[9px] leading-tight text-slate-600"
+                                                        >
+                                                            {r.name}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            )}
                                             {/* 勤務期間 */}
                                             <div className="mt-0.5 text-[10px] text-muted-foreground">
                                                 {(() => {
@@ -1096,7 +1109,7 @@ export default function MonthEditor({
                                     {/* データ行 */}
                                     <div style={{ minHeight: 'calc(100vh - 300px)' }}>
                                         {users.map((u) => (
-                                            <div key={`row-${u.id}`} className="flex h-16 border-b" style={{ minHeight: '3rem' }}>
+                                            <div key={`row-${u.id}`} className="flex h-20 border-b" style={{ minHeight: '3rem' }}>
                                                 {visibleDays.map((d) => {
                                                     const cellVal = grid[u.id]?.[d] ?? '';
                                                     const cellBgClass =
