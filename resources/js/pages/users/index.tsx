@@ -511,7 +511,10 @@ export default function Index({ users: initialUsers, queryParams = {} }: any) {
                                             <div className="flex flex-col items-end space-y-2">
                                                 <div className="text-xs text-muted-foreground">ID: {user.season_no ?? user.id}</div>
                                                 <div>{renderStatusBadge(user)}</div>
-                                                <div className="text-xs text-muted-foreground">{new Date(user.created_at).toLocaleDateString()}</div>
+                                                <div className="whitespace-nowrap text-xs text-muted-foreground">
+                                                    {user.employment_start_date ? user.employment_start_date.replace(/-/g, '/') : '—'}～
+                                                    {user.employment_end_date ? user.employment_end_date.replace(/-/g, '/') : ''}
+                                                </div>
                                             </div>
                                         </div>
                                         {user.has_car && (
@@ -751,8 +754,8 @@ export default function Index({ users: initialUsers, queryParams = {} }: any) {
                                             </SortableHeader>
                                         </TableHead>
                                         <TableHead>
-                                            <SortableHeader sort_key="created_at" queryParams={queryParams}>
-                                                登録日
+                                            <SortableHeader sort_key="employment_start_date" queryParams={queryParams}>
+                                                勤務期間
                                             </SortableHeader>
                                         </TableHead>
                                     </TableRow>
@@ -870,7 +873,10 @@ export default function Index({ users: initialUsers, queryParams = {} }: any) {
                                                 </TableCell>
                                                 <TableCell>{user.line_name}</TableCell>
                                                 <TableCell>{renderStatusBadge(user)}</TableCell>
-                                                <TableCell>{new Date(user.created_at).toLocaleDateString()}</TableCell>
+                                                <TableCell className="whitespace-nowrap text-sm">
+                                                    {user.employment_start_date ? user.employment_start_date.replace(/-/g, '/') : '—'}～
+                                                    {user.employment_end_date ? user.employment_end_date.replace(/-/g, '/') : ''}
+                                                </TableCell>
                                                 <TableCell className="text-right">
                                                     {canViewUsers && (
                                                         <Link href={route('users.show', user.id)} onClick={(e: any) => e.stopPropagation()}>

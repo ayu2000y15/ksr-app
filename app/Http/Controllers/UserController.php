@@ -35,7 +35,7 @@ class UserController extends Controller
         }
 
         // 並び替えの対象となるカラムをホワイトリストで定義
-        $sortableColumns = ['id', 'name', 'email', 'status', 'created_at'];
+        $sortableColumns = ['id', 'name', 'email', 'status', 'created_at', 'employment_start_date'];
         $sort = in_array($request->query('sort', 'id'), $sortableColumns) ? $request->query('sort', 'id') : 'id';
         $direction = in_array($request->query('direction', 'asc'), ['asc', 'desc']) ? $request->query('direction', 'asc') : 'asc';
 
@@ -73,7 +73,7 @@ class UserController extends Controller
             $this->authorize('viewAny', User::class);
         }
 
-        $sortableColumns = ['id', 'name', 'email', 'status', 'created_at'];
+        $sortableColumns = ['id', 'name', 'email', 'status', 'created_at', 'employment_start_date'];
         $sort = in_array($request->query('sort', 'id'), $sortableColumns) ? $request->query('sort', 'id') : 'id';
         $direction = in_array($request->query('direction', 'asc'), ['asc', 'desc']) ? $request->query('direction', 'asc') : 'asc';
 
