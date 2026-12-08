@@ -1145,181 +1145,189 @@ class ShiftController extends Controller
 
         // デフォルトシフト設定を取得
         $defaultShifts = DefaultShift::all();
+        $weekdayLabels = ['日', '月', '火', '水', '木', '金', '土'];
+        $today = Carbon::now()->startOfDay();
 
-        $created = 0;
-        $skipped = 0;
+        $results = [];        // 反映できたもの（作成）
+        $errors = [];         // エラー
+        $skippedReasons = []; // 理由ごとの件数
+        $createdCount = 0;
 
-        \DB::transaction(function () use ($users, $monthStart, $monthEnd, $holidays, $defaultShifts, &$created, &$skipped) {
-            foreach ($users as $u) {
-                $empStart = $u->employment_start_date ? Carbon::parse($u->employment_start_date) : null;
-                $empEnd = $u->employment_end_date ? Carbon::parse($u->employment_end_date) : null;
+        $addSkip = function (string $label) use (&$skippedReasons) {
+            $skippedReasons[$label] = ($skippedReasons[$label] ?? 0) + 1;
+        };
 
-                if (!$empStart) {
-                    continue;
-                }
+        foreach ($users as $u) {
+            $userName = $u->name ?? ('ID:' . $u->id);
+            $empStart = $u->employment_start_date ? Carbon::parse($u->employment_start_date)->startOfDay() : null;
+            $empEnd = $u->employment_end_date ? Carbon::parse($u->employment_end_date)->startOfDay() : null;
 
-                // Determine the date range: intersection of employment period and the month
-                $rangeStart = max($empStart, $monthStart);
-                $rangeEnd = $empEnd && $empEnd->lt($monthEnd) ? $empEnd : $monthEnd;
+            if (!$empStart) {
+                continue;
+            }
 
-                if ($rangeStart->gt($rangeEnd)) {
-                    continue; // no overlap
-                }
+            // 勤務期間と対象月の交差範囲
+            $rangeStart = $empStart->gt($monthStart) ? $empStart->copy() : $monthStart->copy();
+            $rangeEnd = $empEnd && $empEnd->lt($monthEnd) ? $empEnd->copy() : $monthEnd->copy();
 
-                // Parse preferred weekly holidays
-                $prefsRaw = $u->preferred_week_days ?? [];
-                if (!is_array($prefsRaw) && is_string($prefsRaw)) {
-                    $decoded = json_decode($prefsRaw, true);
-                    $prefs = is_array($decoded) ? $decoded : [$prefsRaw];
-                } elseif (is_array($prefsRaw)) {
-                    $prefs = $prefsRaw;
-                } else {
-                    $prefs = (array) $prefsRaw;
-                }
+            if ($rangeStart->gt($rangeEnd)) {
+                continue; // 重なりなし
+            }
 
-                // Normalize preferred weekdays to integers (0-6)
-                $preferredHolidayWeekdays = [];
-                foreach ($prefs as $wk) {
-                    $wkInt = null;
-                    if (is_numeric($wk)) {
-                        $wkInt = (int) $wk;
-                    } else {
-                        $s = strtolower(trim((string) $wk));
-                        $map = [
-                            'sun' => 0,
-                            'sunday' => 0,
-                            '日' => 0,
-                            'mon' => 1,
-                            'monday' => 1,
-                            '月' => 1,
-                            'tue' => 2,
-                            'tues' => 2,
-                            'tuesday' => 2,
-                            '火' => 2,
-                            'wed' => 3,
-                            'wednesday' => 3,
-                            '水' => 3,
-                            'thu' => 4,
-                            'thurs' => 4,
-                            'thursday' => 4,
-                            '木' => 4,
-                            'fri' => 5,
-                            'friday' => 5,
-                            '金' => 5,
-                            'sat' => 6,
-                            'saturday' => 6,
-                            '土' => 6,
-                        ];
-                        if (isset($map[$s])) $wkInt = $map[$s];
-                    }
-                    if ($wkInt !== null) {
-                        $preferredHolidayWeekdays[] = $wkInt;
-                    }
-                }
+            $preferred = $this->normalizePreferredWeekdays($u);
 
-                // Iterate over each day in the range
-                $period = new \DatePeriod(
-                    new \DateTime($rangeStart->toDateString()),
-                    new \DateInterval('P1D'),
-                    (new \DateTime($rangeEnd->toDateString()))->modify('+1 day')
-                );
+            $period = new \DatePeriod(
+                new \DateTime($rangeStart->toDateString()),
+                new \DateInterval('P1D'),
+                (new \DateTime($rangeEnd->toDateString()))->modify('+1 day')
+            );
 
-                foreach ($period as $dt) {
-                    $ymd = $dt->format('Y-m-d');
-                    $wk = (int) $dt->format('w'); // 0 (Sun) - 6 (Sat)
+            foreach ($period as $dt) {
+                $ymd = $dt->format('Y-m-d');
+                $wk = (int) $dt->format('w'); // 0 (Sun) - 6 (Sat)
 
-                    // Skip past dates (including today) - only register future dates
-                    $dateCarbon = Carbon::parse($ymd);
-                    if ($dateCarbon->lte(Carbon::now()->startOfDay())) {
-                        $skipped++;
+                try {
+                    // 過去日（当日含む）はスキップ
+                    if (Carbon::parse($ymd)->startOfDay()->lte($today)) {
+                        $addSkip('過去日のためスキップ');
                         continue;
                     }
 
-                    // Skip if this weekday is a preferred holiday
-                    if (in_array($wk, $preferredHolidayWeekdays, true)) {
+                    // 固定休はスキップ
+                    if (in_array($wk, $preferred, true)) {
+                        $addSkip('固定休のためスキップ');
                         continue;
                     }
 
-                    // Check if a shift already exists for this user and date
-                    $existingShift = Shift::where('user_id', $u->id)
-                        ->whereRaw('date(date) = ?', [$ymd])
-                        ->first();
-
+                    // 既存シフトは上書きしない
+                    $existingShift = Shift::where('user_id', $u->id)->whereRaw('date(date) = ?', [$ymd])->first();
                     if ($existingShift) {
-                        $skipped++;
-                        continue; // do not overwrite existing shifts
+                        $addSkip('既に登録済み');
+                        continue;
                     }
 
-                    // Create a 'day' shift
-                    $shift = Shift::create([
-                        'user_id' => $u->id,
-                        'date' => $ymd,
-                        'shift_type' => 'day',
-                    ]);
-
-                    // デフォルトシフト時間の決定
-                    $startTime = null;
-                    $endTime = null;
-
-                    // ユーザーのdefault_start_time/default_end_timeが0:00~0:00の場合はデフォルトシフトを優先
-                    $useDefaultShift = false;
-                    if (
+                    // 勤務時間を決定
+                    $useDefaultShift = (
                         (!$u->default_start_time || $u->default_start_time === '00:00' || $u->default_start_time === '00:00:00') &&
                         (!$u->default_end_time || $u->default_end_time === '00:00' || $u->default_end_time === '00:00:00')
-                    ) {
-                        $useDefaultShift = true;
-                    }
+                    );
 
+                    $startTime = null;
+                    $endTime = null;
                     if ($useDefaultShift) {
-                        // デフォルトシフトから該当する時間を取得
-                        $isHoliday = in_array($ymd, $holidays, true);
-                        $patternType = $isHoliday ? 'holiday' : 'weekday';
-
+                        $patternType = in_array($ymd, $holidays, true) ? 'holiday' : 'weekday';
                         foreach ($defaultShifts as $ds) {
-                            if (
-                                (int)$ds->day_of_week === $wk &&
-                                $ds->shift_type === 'day' &&
-                                $ds->type === $patternType
-                            ) {
+                            if ((int) $ds->day_of_week === $wk && $ds->shift_type === 'day' && $ds->type === $patternType) {
                                 $startTime = $ds->start_time ?? null;
                                 $endTime = $ds->end_time ?? null;
                                 break;
                             }
                         }
-
-                        // デフォルトシフトが見つからない場合は標準時間を使用
                         if (!$startTime || !$endTime) {
                             $startTime = '09:00';
                             $endTime = '18:00';
                         }
                     } else {
-                        // ユーザー個別の時間を使用
                         $startTime = $u->default_start_time ?? '09:00';
                         $endTime = $u->default_end_time ?? '18:00';
                     }
 
-                    ShiftDetail::create([
-                        'shift_id' => $shift->id,
-                        'user_id' => $u->id,
-                        'date' => $ymd,
-                        'type' => 'work',
-                        'status' => 'scheduled',
-                        'start_time' => $ymd . ' ' . $startTime,
-                        'end_time' => $ymd . ' ' . $endTime,
-                    ]);
+                    \DB::transaction(function () use ($u, $ymd, $startTime, $endTime) {
+                        $shift = Shift::create([
+                            'user_id' => $u->id,
+                            'date' => $ymd,
+                            'shift_type' => 'day',
+                        ]);
+                        ShiftDetail::create([
+                            'shift_id' => $shift->id,
+                            'user_id' => $u->id,
+                            'date' => $ymd,
+                            'type' => 'work',
+                            'status' => 'scheduled',
+                            'start_time' => $ymd . ' ' . $startTime,
+                            'end_time' => $ymd . ' ' . $endTime,
+                        ]);
+                    });
 
-                    $created++;
+                    $createdCount++;
+                    $results[] = [
+                        'user_id' => $u->id,
+                        'user_name' => $userName,
+                        'date' => $ymd,
+                        'weekday' => $weekdayLabels[$wk] ?? '',
+                        'detail' => '昼勤務 ' . substr((string) $startTime, 0, 5) . '〜' . substr((string) $endTime, 0, 5),
+                    ];
+                } catch (\Throwable $e) {
+                    \Log::error('autoRegisterEmploymentPeriod failed', ['user_id' => $u->id, 'date' => $ymd, 'error' => $e->getMessage()]);
+                    $errors[] = [
+                        'user_id' => $u->id,
+                        'user_name' => $userName,
+                        'date' => $ymd,
+                        'message' => '登録エラー: ' . $e->getMessage(),
+                    ];
                 }
             }
-        });
+        }
+
+        $skippedTotal = array_sum($skippedReasons);
 
         return response()->json([
-            'message' => "完了しました。作成: {$created} 件、スキップ: {$skipped} 件"
+            'message' => "自動登録が完了しました。作成: {$createdCount} 件 / スキップ: {$skippedTotal} 件 / エラー: " . count($errors) . ' 件',
+            'summary' => [
+                'created' => $createdCount,
+                'skipped' => $skippedTotal,
+                'errors' => count($errors),
+            ],
+            'results' => $results,
+            'skipped' => $skippedReasons,
+            'errors' => $errors,
         ], 200);
     }
 
     /**
-     * Auto-register shifts for selected users and dates
+     * ユーザーの固定休希望（preferred_week_days）を 0(日)〜6(土) の整数配列へ正規化する。
+     */
+    protected function normalizePreferredWeekdays($user): array
+    {
+        $prefsRaw = $user->preferred_week_days ?? [];
+        if (!is_array($prefsRaw) && is_string($prefsRaw)) {
+            $decoded = json_decode($prefsRaw, true);
+            $prefs = is_array($decoded) ? $decoded : [$prefsRaw];
+        } elseif (is_array($prefsRaw)) {
+            $prefs = $prefsRaw;
+        } else {
+            $prefs = (array) $prefsRaw;
+        }
+
+        $map = [
+            'sun' => 0, 'sunday' => 0, '日' => 0,
+            'mon' => 1, 'monday' => 1, '月' => 1,
+            'tue' => 2, 'tues' => 2, 'tuesday' => 2, '火' => 2,
+            'wed' => 3, 'wednesday' => 3, '水' => 3,
+            'thu' => 4, 'thurs' => 4, 'thursday' => 4, '木' => 4,
+            'fri' => 5, 'friday' => 5, '金' => 5,
+            'sat' => 6, 'saturday' => 6, '土' => 6,
+        ];
+
+        $out = [];
+        foreach ($prefs as $wk) {
+            if (is_numeric($wk)) {
+                $out[] = (int) $wk;
+                continue;
+            }
+            $s = strtolower(trim((string) $wk));
+            if (isset($map[$s])) {
+                $out[] = $map[$s];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * 選択されたユーザー×日付に自動登録を行う（サーバー側一括処理）。
+     * 1件ずつ try/catch で処理し、反映結果・スキップ理由・エラーを詳細に返す。
+     * 1件の失敗で全体がロールバックされないよう、登録は1件ごとにトランザクション化する。
      * Expects POST params: user_ids (array), dates (array)
      */
     public function autoRegisterSelected(Request $request)
@@ -1337,15 +1345,18 @@ class ShiftController extends Controller
             'dates.*' => 'date',
         ]);
 
-        $userIds = $data['user_ids'];
-        $dates = array_map(function ($d) {
+        $userIds = array_values(array_unique(array_map('intval', $data['user_ids'])));
+        $dates = array_values(array_unique(array_map(function ($d) {
             return Carbon::parse($d)->toDateString();
-        }, $data['dates']);
+        }, $data['dates'])));
 
-        // Load users
-        $users = User::whereIn('id', $userIds)->where('status', 'active')->get();
+        // 対象ユーザー（在籍中のみ）を id で引けるように
+        $users = User::whereIn('id', $userIds)
+            ->where('status', 'active')
+            ->get()
+            ->keyBy('id');
 
-        // Load holidays
+        // 祝日
         $minDate = min($dates);
         $maxDate = max($dates);
         $holidays = Holiday::whereBetween('date', [$minDate, $maxDate])
@@ -1355,139 +1366,84 @@ class ShiftController extends Controller
             })
             ->toArray();
 
-        // Load default shifts
         $defaultShifts = DefaultShift::all();
+        $weekdayLabels = ['日', '月', '火', '水', '木', '金', '土'];
+        $today = Carbon::now()->startOfDay();
 
-        $created = 0;
-        $skipped = 0;
+        $results = [];        // 反映できたもの（作成）
+        $errors = [];         // エラー
+        $skippedReasons = []; // 理由ごとの件数
+        $createdCount = 0;
 
-        \DB::transaction(function () use ($users, $dates, $holidays, $defaultShifts, &$created, &$skipped) {
-            foreach ($users as $u) {
-                // Parse preferred weekly holidays
-                $prefsRaw = $u->preferred_week_days ?? [];
-                if (!is_array($prefsRaw) && is_string($prefsRaw)) {
-                    $decoded = json_decode($prefsRaw, true);
-                    $prefs = is_array($decoded) ? $decoded : [$prefsRaw];
-                } elseif (is_array($prefsRaw)) {
-                    $prefs = $prefsRaw;
-                } else {
-                    $prefs = (array) $prefsRaw;
-                }
+        $addSkip = function (string $label) use (&$skippedReasons) {
+            $skippedReasons[$label] = ($skippedReasons[$label] ?? 0) + 1;
+        };
 
-                // Normalize preferred weekdays to integers (0-6)
-                $preferredHolidayWeekdays = [];
-                foreach ($prefs as $wk) {
-                    $wkInt = null;
-                    if (is_numeric($wk)) {
-                        $wkInt = (int) $wk;
-                    } else {
-                        $s = strtolower(trim((string) $wk));
-                        $map = [
-                            'sun' => 0,
-                            'sunday' => 0,
-                            '日' => 0,
-                            'mon' => 1,
-                            'monday' => 1,
-                            '月' => 1,
-                            'tue' => 2,
-                            'tues' => 2,
-                            'tuesday' => 2,
-                            '火' => 2,
-                            'wed' => 3,
-                            'wednesday' => 3,
-                            '水' => 3,
-                            'thu' => 4,
-                            'thurs' => 4,
-                            'thursday' => 4,
-                            '木' => 4,
-                            'fri' => 5,
-                            'friday' => 5,
-                            '金' => 5,
-                            'sat' => 6,
-                            'saturday' => 6,
-                            '土' => 6,
-                        ];
-                        if (isset($map[$s])) $wkInt = $map[$s];
-                    }
-                    if ($wkInt !== null) {
-                        $preferredHolidayWeekdays[] = $wkInt;
-                    }
-                }
+        foreach ($userIds as $uid) {
+            $u = $users->get($uid);
+            $userName = $u->name ?? ('ID:' . $uid);
 
+            if (!$u) {
                 foreach ($dates as $ymd) {
-                    $dt = Carbon::parse($ymd);
-                    $wk = $dt->dayOfWeek; // 0 (Sun) - 6 (Sat)
+                    $errors[] = [
+                        'user_id' => $uid,
+                        'user_name' => $userName,
+                        'date' => $ymd,
+                        'message' => '対象ユーザーが見つからない、または在籍中ではありません',
+                    ];
+                }
+                continue;
+            }
 
-                    // Skip past dates (including today)
-                    if ($dt->lte(Carbon::now()->startOfDay())) {
-                        $skipped++;
+            $preferred = $this->normalizePreferredWeekdays($u);
+            $empStart = $u->employment_start_date ? Carbon::parse($u->employment_start_date)->startOfDay() : null;
+            $empEnd = $u->employment_end_date ? Carbon::parse($u->employment_end_date)->startOfDay() : null;
+
+            foreach ($dates as $ymd) {
+                try {
+                    $dt = Carbon::parse($ymd)->startOfDay();
+                    $wk = (int) $dt->dayOfWeek;
+
+                    if ($dt->lte($today)) {
+                        $addSkip('過去日のためスキップ');
                         continue;
                     }
-
-                    // Skip if this weekday is a preferred holiday
-                    if (in_array($wk, $preferredHolidayWeekdays, true)) {
-                        $skipped++;
+                    if (in_array($wk, $preferred, true)) {
+                        $addSkip('固定休のためスキップ');
                         continue;
                     }
-
-                    // Check if employment period includes this date
-                    $empStart = $u->employment_start_date ? Carbon::parse($u->employment_start_date) : null;
-                    $empEnd = $u->employment_end_date ? Carbon::parse($u->employment_end_date) : null;
-
                     if ($empStart && $dt->lt($empStart)) {
-                        $skipped++;
+                        $addSkip('勤務開始日より前');
                         continue;
                     }
                     if ($empEnd && $dt->gt($empEnd)) {
-                        $skipped++;
+                        $addSkip('勤務終了日より後');
                         continue;
                     }
 
-                    // Check if a shift already exists
-                    $existingShift = Shift::where('user_id', $u->id)
-                        ->whereRaw('date(date) = ?', [$ymd])
-                        ->first();
-
-                    if ($existingShift) {
-                        $skipped++;
+                    $existing = Shift::where('user_id', $uid)->whereRaw('date(date) = ?', [$ymd])->first();
+                    if ($existing) {
+                        $addSkip('既に登録済み');
                         continue;
                     }
 
-                    // Create a 'day' shift
-                    $shift = Shift::create([
-                        'user_id' => $u->id,
-                        'date' => $ymd,
-                        'shift_type' => 'day',
-                    ]);
-
-                    // Determine default shift times
-                    $startTime = null;
-                    $endTime = null;
-
-                    $useDefaultShift = false;
-                    if (
+                    // 勤務時間を決定
+                    $useDefaultShift = (
                         (!$u->default_start_time || $u->default_start_time === '00:00' || $u->default_start_time === '00:00:00') &&
                         (!$u->default_end_time || $u->default_end_time === '00:00' || $u->default_end_time === '00:00:00')
-                    ) {
-                        $useDefaultShift = true;
-                    }
+                    );
 
+                    $startTime = null;
+                    $endTime = null;
                     if ($useDefaultShift) {
-                        $isHoliday = in_array($ymd, $holidays, true);
-                        $patternType = $isHoliday ? 'holiday' : 'weekday';
-
+                        $patternType = in_array($ymd, $holidays, true) ? 'holiday' : 'weekday';
                         foreach ($defaultShifts as $ds) {
-                            if (
-                                (int)$ds->day_of_week === $wk &&
-                                $ds->shift_type === 'day' &&
-                                $ds->type === $patternType
-                            ) {
+                            if ((int) $ds->day_of_week === $wk && $ds->shift_type === 'day' && $ds->type === $patternType) {
                                 $startTime = $ds->start_time ?? null;
                                 $endTime = $ds->end_time ?? null;
                                 break;
                             }
                         }
-
                         if (!$startTime || !$endTime) {
                             $startTime = '09:00';
                             $endTime = '18:00';
@@ -1497,23 +1453,151 @@ class ShiftController extends Controller
                         $endTime = $u->default_end_time ?? '18:00';
                     }
 
-                    ShiftDetail::create([
-                        'shift_id' => $shift->id,
-                        'user_id' => $u->id,
-                        'date' => $ymd,
-                        'type' => 'work',
-                        'status' => 'scheduled',
-                        'start_time' => $ymd . ' ' . $startTime,
-                        'end_time' => $ymd . ' ' . $endTime,
-                    ]);
+                    \DB::transaction(function () use ($uid, $ymd, $startTime, $endTime) {
+                        $shift = Shift::create([
+                            'user_id' => $uid,
+                            'date' => $ymd,
+                            'shift_type' => 'day',
+                        ]);
+                        ShiftDetail::create([
+                            'shift_id' => $shift->id,
+                            'user_id' => $uid,
+                            'date' => $ymd,
+                            'type' => 'work',
+                            'status' => 'scheduled',
+                            'start_time' => $ymd . ' ' . $startTime,
+                            'end_time' => $ymd . ' ' . $endTime,
+                        ]);
+                    });
 
-                    $created++;
+                    $createdCount++;
+                    $results[] = [
+                        'user_id' => $uid,
+                        'user_name' => $userName,
+                        'date' => $ymd,
+                        'weekday' => $weekdayLabels[$wk] ?? '',
+                        'detail' => '昼勤務 ' . substr((string) $startTime, 0, 5) . '〜' . substr((string) $endTime, 0, 5),
+                    ];
+                } catch (\Throwable $e) {
+                    \Log::error('autoRegisterSelected failed', ['user_id' => $uid, 'date' => $ymd, 'error' => $e->getMessage()]);
+                    $errors[] = [
+                        'user_id' => $uid,
+                        'user_name' => $userName,
+                        'date' => $ymd,
+                        'message' => '登録エラー: ' . $e->getMessage(),
+                    ];
                 }
             }
-        });
+        }
+
+        $skippedTotal = array_sum($skippedReasons);
 
         return response()->json([
-            'message' => "自動登録が完了しました。作成: {$created} 件、スキップ: {$skipped} 件"
+            'message' => "自動登録が完了しました。作成: {$createdCount} 件 / スキップ: {$skippedTotal} 件 / エラー: " . count($errors) . ' 件',
+            'summary' => [
+                'created' => $createdCount,
+                'skipped' => $skippedTotal,
+                'errors' => count($errors),
+            ],
+            'results' => $results,
+            'skipped' => $skippedReasons,
+            'errors' => $errors,
+        ], 200);
+    }
+
+    /**
+     * 選択されたユーザー×日付の出勤（昼/夜）を空欄にする（サーバー側一括処理）。
+     * 「休」は対象外。1件ずつ try/catch で処理し、反映結果・スキップ理由・エラーを返す。
+     * Expects POST params: user_ids (array), dates (array)
+     */
+    public function clearSelected(Request $request)
+    {
+        if (Auth::user()->hasRole('システム管理者')) {
+            // bypass
+        } else {
+            $this->authorize('create', Shift::class);
+        }
+
+        $data = $request->validate([
+            'user_ids' => 'required|array',
+            'user_ids.*' => 'integer|exists:users,id',
+            'dates' => 'required|array',
+            'dates.*' => 'date',
+        ]);
+
+        $userIds = array_values(array_unique(array_map('intval', $data['user_ids'])));
+        $dates = array_values(array_unique(array_map(function ($d) {
+            return Carbon::parse($d)->toDateString();
+        }, $data['dates'])));
+
+        $users = User::whereIn('id', $userIds)->get()->keyBy('id');
+        $weekdayLabels = ['日', '月', '火', '水', '木', '金', '土'];
+
+        $results = [];
+        $errors = [];
+        $skippedReasons = [];
+        $clearedCount = 0;
+
+        $addSkip = function (string $label) use (&$skippedReasons) {
+            $skippedReasons[$label] = ($skippedReasons[$label] ?? 0) + 1;
+        };
+
+        foreach ($userIds as $uid) {
+            $u = $users->get($uid);
+            $userName = $u->name ?? ('ID:' . $uid);
+
+            foreach ($dates as $ymd) {
+                try {
+                    $shift = Shift::where('user_id', $uid)->whereRaw('date(date) = ?', [$ymd])->first();
+                    if (!$shift) {
+                        $addSkip('登録なし');
+                        continue;
+                    }
+                    if ($shift->shift_type === 'leave') {
+                        $addSkip('休のためスキップ');
+                        continue;
+                    }
+
+                    $clearedType = $shift->shift_type;
+
+                    \DB::transaction(function () use ($uid, $ymd, $shift) {
+                        ShiftDetail::where('user_id', $uid)->whereRaw('date(date) = ?', [$ymd])->delete();
+                        $shift->delete();
+                    });
+
+                    $clearedCount++;
+                    $wk = (int) Carbon::parse($ymd)->dayOfWeek;
+                    $results[] = [
+                        'user_id' => $uid,
+                        'user_name' => $userName,
+                        'date' => $ymd,
+                        'weekday' => $weekdayLabels[$wk] ?? '',
+                        'detail' => ($clearedType === 'night' ? '夜勤務' : '昼勤務') . 'を削除',
+                    ];
+                } catch (\Throwable $e) {
+                    \Log::error('clearSelected failed', ['user_id' => $uid, 'date' => $ymd, 'error' => $e->getMessage()]);
+                    $errors[] = [
+                        'user_id' => $uid,
+                        'user_name' => $userName,
+                        'date' => $ymd,
+                        'message' => '削除エラー: ' . $e->getMessage(),
+                    ];
+                }
+            }
+        }
+
+        $skippedTotal = array_sum($skippedReasons);
+
+        return response()->json([
+            'message' => "空欄処理が完了しました。削除: {$clearedCount} 件 / スキップ: {$skippedTotal} 件 / エラー: " . count($errors) . ' 件',
+            'summary' => [
+                'cleared' => $clearedCount,
+                'skipped' => $skippedTotal,
+                'errors' => count($errors),
+            ],
+            'results' => $results,
+            'skipped' => $skippedReasons,
+            'errors' => $errors,
         ], 200);
     }
 

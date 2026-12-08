@@ -204,6 +204,9 @@ Route::middleware(['auth', EnsureNotRetired::class, EnsurePasswordChanged::class
     // Auto-register shifts for selected users and dates
     Route::post('/shifts/auto-register-selected', [App\Http\Controllers\ShiftController::class, 'autoRegisterSelected'])->name('shifts.auto_register_selected');
 
+    // Clear (empty) shifts for selected users and dates
+    Route::post('/shifts/clear-selected', [App\Http\Controllers\ShiftController::class, 'clearSelected'])->name('shifts.clear_selected');
+
     // Toggle publish status for a specific date
     Route::post('/shifts/toggle-publish-date', [App\Http\Controllers\ShiftController::class, 'togglePublishDate'])->name('shifts.toggle_publish_date');
 

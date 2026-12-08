@@ -171,6 +171,26 @@ export default function MonthEditor({
     const [selectedDates, setSelectedDates] = useState<Set<string>>(() => new Set());
     const [selectedUsers, setSelectedUsers] = useState<Set<number>>(() => new Set());
 
+    // 一括処理（自動登録 / 空欄）の結果モーダル
+    type BulkResultRow = { user_id: number; user_name: string; date: string; weekday?: string; detail?: string };
+    type BulkErrorRow = { user_id: number; user_name: string; date: string; message: string };
+    type BulkResult = {
+        title: string;
+        message: string;
+        summary: Record<string, number>;
+        results: BulkResultRow[];
+        skipped: Record<string, number>;
+        errors: BulkErrorRow[];
+    } | null;
+    const [bulkResult, setBulkResult] = useState<BulkResult>(null);
+
+    const closeBulkResult = () => {
+        setBulkResult(null);
+        // 結果を閉じたタイミングで最新状態を反映
+        const monthParam = `${currentYear}-${pad(currentMonth + 1)}-01`;
+        router.get(route('shifts.index', { month: monthParam }), {}, { preserveState: false, preserveScroll: false });
+    };
+
     // published dates state
     const [publishedDatesState, setPublishedDatesState] = useState<Set<string>>(() => new Set(publishedDates || []));
 
@@ -609,17 +629,18 @@ export default function MonthEditor({
                 user_ids: Array.from(selectedUsers),
                 dates: Array.from(selectedDates),
             });
-            const msg = res?.data?.message ?? '自動登録が完了しました。';
-            setToast({ message: msg, type: 'success' });
-
+            const data = res?.data ?? {};
             setSelectedDates(new Set());
             setSelectedUsers(new Set());
 
-            // Reload page to reflect changes
-            setTimeout(() => {
-                const monthParam = `${currentYear}-${pad(currentMonth + 1)}-01`;
-                router.get(route('shifts.index', { month: monthParam }), {}, { preserveState: false, preserveScroll: false });
-            }, 500);
+            setBulkResult({
+                title: '選択日を自動登録 — 処理結果',
+                message: data.message ?? '自動登録が完了しました。',
+                summary: data.summary ?? {},
+                results: Array.isArray(data.results) ? data.results : [],
+                skipped: data.skipped ?? {},
+                errors: Array.isArray(data.errors) ? data.errors : [],
+            });
         } catch (err: unknown) {
             let msg = '自動登録に失敗しました';
             try {
@@ -634,34 +655,45 @@ export default function MonthEditor({
         }
     };
 
-    const bulkClearSelected = () => {
+    const bulkClearSelected = async () => {
         if (selectedDates.size === 0 || selectedUsers.size === 0) {
             setToast({ message: 'ユーザーと日付の両方を選択してください', type: 'info' });
             return;
         }
 
-        let clearedCount = 0;
-        selectedUsers.forEach((userId) => {
-            selectedDates.forEach((d) => {
-                // clear only if the cell is 'day' or 'night' (do not clear 'leave')
-                const cur = gridRef.current?.[userId]?.[d] ?? '';
-                if (cur === 'day' || cur === 'night') {
-                    setCell(userId, d, '');
-                    queueSave(userId, d, '');
-                    clearedCount++;
-                }
+        const ok = window.confirm('選択したユーザーと日付の出勤（昼／夜）を空欄にします。\n「休」は対象外です。\nよろしいですか？');
+        if (!ok) return;
+
+        try {
+            setSaving(true);
+            const res = await axios.post(route('shifts.clear_selected'), {
+                user_ids: Array.from(selectedUsers),
+                dates: Array.from(selectedDates),
             });
-        });
+            const data = res?.data ?? {};
+            setSelectedDates(new Set());
+            setSelectedUsers(new Set());
 
-        setToast({ message: `${clearedCount}件の出勤情報を空欄にしました`, type: 'success' });
-        setSelectedDates(new Set());
-        setSelectedUsers(new Set());
-
-        // Reload page to reflect changes
-        setTimeout(() => {
-            const monthParam = `${currentYear}-${pad(currentMonth + 1)}-01`;
-            router.get(route('shifts.index', { month: monthParam }), {}, { preserveState: false, preserveScroll: false });
-        }, 500);
+            setBulkResult({
+                title: '選択日を空欄に — 処理結果',
+                message: data.message ?? '空欄処理が完了しました。',
+                summary: data.summary ?? {},
+                results: Array.isArray(data.results) ? data.results : [],
+                skipped: data.skipped ?? {},
+                errors: Array.isArray(data.errors) ? data.errors : [],
+            });
+        } catch (err: unknown) {
+            let msg = '空欄処理に失敗しました';
+            try {
+                const j = err as { response?: { data?: { message?: string } } };
+                if (j?.response?.data?.message) msg = j.response.data.message;
+            } catch {
+                // ignore extraction errors
+            }
+            setToast({ message: msg, type: 'error' });
+        } finally {
+            setSaving(false);
+        }
     };
 
     const togglePublishDate = async (date: string) => {
@@ -764,14 +796,15 @@ export default function MonthEditor({
                                     setSaving(true);
                                     const monthParam = `${currentYear}-${pad(currentMonth + 1)}-01`;
                                     const res = await axios.post(route('shifts.auto_register_employment_period'), { month: monthParam });
-                                    const msg = res?.data?.message ?? '処理が完了しました。';
-                                    setToast({ message: msg, type: 'success' });
-                                    // refresh current month view
-                                    if (onMonthChange) {
-                                        onMonthChange(monthParam);
-                                    } else {
-                                        router.get(route('shifts.index', { month: monthParam }), {}, { preserveState: true, preserveScroll: true });
-                                    }
+                                    const data = res?.data ?? {};
+                                    setBulkResult({
+                                        title: '自動登録（勤務期間） — 処理結果',
+                                        message: data.message ?? '処理が完了しました。',
+                                        summary: data.summary ?? {},
+                                        results: Array.isArray(data.results) ? data.results : [],
+                                        skipped: data.skipped ?? {},
+                                        errors: Array.isArray(data.errors) ? data.errors : [],
+                                    });
                                 } catch (err: unknown) {
                                     let msg = '自動登録に失敗しました';
                                     try {
@@ -1234,6 +1267,116 @@ export default function MonthEditor({
                 </div>
                 {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
             </div>
+
+            {bulkResult && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
+                    <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg bg-white shadow-xl">
+                        {/* ヘッダー */}
+                        <div className="flex items-start justify-between border-b px-5 py-3">
+                            <div>
+                                <div className="text-base font-semibold">{bulkResult.title}</div>
+                                <div className="mt-1 text-sm text-muted-foreground">{bulkResult.message}</div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={closeBulkResult}
+                                className="ml-4 rounded px-2 py-1 text-sm text-muted-foreground hover:bg-slate-100"
+                                aria-label="閉じる"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        {/* 本文（スクロール） */}
+                        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                            {/* エラー（最優先で表示） */}
+                            {bulkResult.errors.length > 0 && (
+                                <div>
+                                    <div className="mb-1 text-sm font-semibold text-red-700">エラー（{bulkResult.errors.length}件）</div>
+                                    <div className="overflow-hidden rounded border border-red-200">
+                                        <table className="w-full text-xs">
+                                            <thead className="bg-red-50 text-red-800">
+                                                <tr>
+                                                    <th className="px-2 py-1 text-left">ユーザー</th>
+                                                    <th className="px-2 py-1 text-left">日付</th>
+                                                    <th className="px-2 py-1 text-left">内容</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {bulkResult.errors.map((e, i) => (
+                                                    <tr key={`err-${i}`} className="border-t border-red-100">
+                                                        <td className="px-2 py-1 whitespace-nowrap">{e.user_name}</td>
+                                                        <td className="px-2 py-1 whitespace-nowrap">{e.date}</td>
+                                                        <td className="px-2 py-1 text-red-700">{e.message}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* 反映できたもの */}
+                            <div>
+                                <div className="mb-1 text-sm font-semibold text-green-700">反映（{bulkResult.results.length}件）</div>
+                                {bulkResult.results.length === 0 ? (
+                                    <div className="rounded border bg-slate-50 px-3 py-2 text-xs text-muted-foreground">
+                                        反映された項目はありません。
+                                    </div>
+                                ) : (
+                                    <div className="max-h-64 overflow-y-auto rounded border">
+                                        <table className="w-full text-xs">
+                                            <thead className="sticky top-0 bg-slate-100 text-slate-700">
+                                                <tr>
+                                                    <th className="px-2 py-1 text-left">ユーザー</th>
+                                                    <th className="px-2 py-1 text-left">日付</th>
+                                                    <th className="px-2 py-1 text-left">内容</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {bulkResult.results.map((r, i) => (
+                                                    <tr key={`res-${i}`} className="border-t">
+                                                        <td className="px-2 py-1 whitespace-nowrap">{r.user_name}</td>
+                                                        <td className="px-2 py-1 whitespace-nowrap">
+                                                            {r.date}
+                                                            {r.weekday ? `（${r.weekday}）` : ''}
+                                                        </td>
+                                                        <td className="px-2 py-1 text-muted-foreground">{r.detail}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* スキップ（理由ごとの件数） */}
+                            {Object.keys(bulkResult.skipped).length > 0 && (
+                                <div>
+                                    <div className="mb-1 text-sm font-semibold text-slate-700">
+                                        スキップ（{Object.values(bulkResult.skipped).reduce((a, b) => a + b, 0)}件）
+                                    </div>
+                                    <ul className="rounded border bg-slate-50 px-3 py-2 text-xs text-muted-foreground">
+                                        {Object.entries(bulkResult.skipped).map(([reason, count]) => (
+                                            <li key={reason} className="flex justify-between py-0.5">
+                                                <span>{reason}</span>
+                                                <span className="font-medium">{count}件</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* フッター */}
+                        <div className="flex justify-end border-t px-5 py-3">
+                            <Button size="sm" onClick={closeBulkResult}>
+                                閉じて最新状態を表示
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
