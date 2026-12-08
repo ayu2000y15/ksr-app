@@ -166,6 +166,8 @@ export default function MonthEditor({
         gridRef.current = grid;
     }, [grid]);
     const [saving, setSaving] = useState(false);
+    // 一括処理中は画面全体をブロックしてローディング表示する
+    const [bulkProcessing, setBulkProcessing] = useState(false);
     const [toast, setToast] = useState<{ message: string; type?: 'success' | 'error' | 'info' } | null>(null);
 
     const [selectedDates, setSelectedDates] = useState<Set<string>>(() => new Set());
@@ -625,6 +627,7 @@ export default function MonthEditor({
 
         try {
             setSaving(true);
+            setBulkProcessing(true);
             const res = await axios.post(route('shifts.auto_register_selected'), {
                 user_ids: Array.from(selectedUsers),
                 dates: Array.from(selectedDates),
@@ -652,6 +655,7 @@ export default function MonthEditor({
             setToast({ message: msg, type: 'error' });
         } finally {
             setSaving(false);
+            setBulkProcessing(false);
         }
     };
 
@@ -666,6 +670,7 @@ export default function MonthEditor({
 
         try {
             setSaving(true);
+            setBulkProcessing(true);
             const res = await axios.post(route('shifts.clear_selected'), {
                 user_ids: Array.from(selectedUsers),
                 dates: Array.from(selectedDates),
@@ -693,6 +698,7 @@ export default function MonthEditor({
             setToast({ message: msg, type: 'error' });
         } finally {
             setSaving(false);
+            setBulkProcessing(false);
         }
     };
 
@@ -794,6 +800,7 @@ export default function MonthEditor({
                                     );
                                     if (!ok) return;
                                     setSaving(true);
+                                    setBulkProcessing(true);
                                     const monthParam = `${currentYear}-${pad(currentMonth + 1)}-01`;
                                     const res = await axios.post(route('shifts.auto_register_employment_period'), { month: monthParam });
                                     const data = res?.data ?? {};
@@ -816,6 +823,7 @@ export default function MonthEditor({
                                     setToast({ message: msg, type: 'error' });
                                 } finally {
                                     setSaving(false);
+                                    setBulkProcessing(false);
                                 }
                             }}
                             disabled={saving}
@@ -1267,6 +1275,22 @@ export default function MonthEditor({
                 </div>
                 {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
             </div>
+
+            {/* 一括処理中のフルスクリーン・ローディング（操作をブロック） */}
+            {bulkProcessing && (
+                <div
+                    className="fixed inset-0 z-[110] flex flex-col items-center justify-center bg-black/50"
+                    role="alert"
+                    aria-busy="true"
+                    aria-live="assertive"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.preventDefault()}
+                >
+                    <div className="h-12 w-12 animate-spin rounded-full border-4 border-white/30 border-t-white" />
+                    <div className="mt-4 text-sm font-medium text-white">処理中です。しばらくお待ちください…</div>
+                    <div className="mt-1 text-xs text-white/70">画面を閉じたり操作したりしないでください</div>
+                </div>
+            )}
 
             {bulkResult && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
