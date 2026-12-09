@@ -3,9 +3,134 @@ import Toast from '@/components/ui/toast';
 import { Link, router } from '@inertiajs/react';
 import axios from 'axios';
 import { ArrowLeft, ArrowRight, Car, ChevronLeft, ChevronRight, Info } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 type Cell = '' | 'day' | 'night' | 'leave';
+
+// 日付文字列(YYYY-MM-DD)をローカルタイムのDateに変換（new Date('YYYY-MM-DD') のUTC解釈を避ける）
+const isoToLocalDate = (iso: string): Date => {
+    const parts = (iso || '').split('-').map((p) => parseInt(p, 10));
+    if (parts.length < 3 || parts.some((n) => Number.isNaN(n))) return new Date(iso);
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+};
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+// 1日分の事前計算メタ情報（セル描画時の再計算を無くすため visibleDays 変化時に一括計算する）
+type DayMeta = {
+    ts: number; // その日 0:00 のローカルtimestamp
+    weekday: number;
+    isSat: boolean;
+    isSun: boolean;
+    isHoliday: boolean;
+    isPast: boolean;
+    dayBgClass: string;
+    hasDay: boolean;
+    hasNight: boolean;
+};
+
+// 月別（16日〜翌15日）出勤日数を1ユーザー分のgridから計算する純粋関数
+const computeMonthlyCounts = (
+    rowValues: Record<string, Cell> | undefined,
+    currentYear: number,
+    currentMonth: number,
+): Array<{ label: string; count: number }> => {
+    const source = rowValues ?? {};
+    const counts: Array<{ label: string; count: number }> = [];
+    for (let i = 0; i < 4; i++) {
+        let y = currentYear;
+        let m = currentMonth + i;
+        while (m > 11) {
+            y += 1;
+            m -= 12;
+        }
+        let prevY = y;
+        let prevM = m - 1;
+        if (prevM < 0) {
+            prevY -= 1;
+            prevM = 11;
+        }
+        const startDate = `${prevY}-${pad2(prevM + 1)}-16`;
+        const endDate = `${y}-${pad2(m + 1)}-15`;
+        let count = 0;
+        for (const date in source) {
+            const val = source[date];
+            if (date >= startDate && date <= endDate && (val === 'day' || val === 'night')) count++;
+        }
+        counts.push({ label: `${m + 1}月`, count });
+    }
+    return counts;
+};
+
+// 1ユーザー分のシフトセル行。React.memoで「編集された行だけ」再描画されるようにする。
+const UserShiftRow = memo(function UserShiftRow({
+    user,
+    visibleDays,
+    dayMeta,
+    rowValues,
+    onChange,
+}: {
+    user: { id: number; employment_start_date?: string | null; employment_end_date?: string | null; [k: string]: unknown };
+    visibleDays: string[];
+    dayMeta: Record<string, DayMeta>;
+    rowValues: Record<string, Cell> | undefined;
+    onChange: (userId: number, date: string, val: Cell) => void;
+}) {
+    const empStartTs = useMemo(() => {
+        if (!user.employment_start_date) return null;
+        const d = isoToLocalDate(user.employment_start_date);
+        d.setHours(0, 0, 0, 0);
+        return d.getTime();
+    }, [user.employment_start_date]);
+    const empEndTs = useMemo(() => {
+        if (!user.employment_end_date) return null;
+        const d = isoToLocalDate(user.employment_end_date);
+        d.setHours(0, 0, 0, 0);
+        return d.getTime();
+    }, [user.employment_end_date]);
+
+    return (
+        <div className="flex h-20 border-b" style={{ minHeight: '3rem' }}>
+            {visibleDays.map((d) => {
+                const meta = dayMeta[d];
+                const cellVal = (rowValues?.[d] ?? '') as Cell;
+                const cellBgClass =
+                    cellVal === 'day'
+                        ? 'bg-yellow-100 text-yellow-800'
+                        : cellVal === 'night'
+                          ? 'bg-blue-100 text-blue-800'
+                          : cellVal === 'leave'
+                            ? 'bg-red-100 text-red-800'
+                            : '';
+                const inEmploymentPeriod =
+                    (empStartTs !== null || empEndTs !== null) &&
+                    (empStartTs === null || (meta && meta.ts >= empStartTs)) &&
+                    (empEndTs === null || (meta && meta.ts <= empEndTs));
+                const employmentBgClass = inEmploymentPeriod ? 'bg-orange-100' : '';
+                const isPast = meta ? meta.isPast : false;
+                return (
+                    <div
+                        key={d}
+                        className={`flex w-12 flex-shrink-0 items-center justify-center border-r p-1 text-center ${employmentBgClass || (meta ? meta.dayBgClass : '')}`}
+                    >
+                        <select
+                            value={cellVal}
+                            onChange={(e) => onChange(user.id, d, e.target.value as Cell)}
+                            className={`w-full rounded border py-1 text-xs ${cellBgClass} ${isPast ? 'cursor-not-allowed opacity-60' : ''}`}
+                            disabled={isPast}
+                            title={isPast ? '過去日は変更できません。\n時間を変更する場合は日間タイムラインから変更してください。' : ''}
+                        >
+                            <option value=""> </option>
+                            {((meta && meta.hasDay) || cellVal === 'day') && <option value="day">昼</option>}
+                            {((meta && meta.hasNight) || cellVal === 'night') && <option value="night">夜</option>}
+                            <option value="leave">休</option>
+                        </select>
+                    </div>
+                );
+            })}
+        </div>
+    );
+});
 
 export default function MonthEditor({
     users,
@@ -110,6 +235,36 @@ export default function MonthEditor({
 
         return out;
     }, [currentYear, currentMonth]);
+
+    // 日付ごとのメタ情報を事前計算（セル描画のたびに parseLocal / holidays.includes / defaultShifts.some を
+    // 繰り返さないようにする）。visibleDays・holidays・defaultShifts が変わったときだけ再計算。
+    const dayMeta = useMemo(() => {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const todayTime = today.getTime();
+        const holidaySet = new Set(holidays || []);
+        const ds = defaultShifts || [];
+        const map: Record<string, DayMeta> = {};
+        for (const d of visibleDays) {
+            const dt = isoToLocalDate(d);
+            const wd = dt.getDay();
+            const isSat = wd === 6;
+            const isSun = wd === 0;
+            const isHoliday = holidaySet.has(d);
+            const ts = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+            const isPast = ts < todayTime;
+            const dayBgClass = isHoliday || isSun ? 'bg-red-50' : isSat ? 'bg-blue-50' : '';
+            const patternType = isHoliday ? 'holiday' : 'weekday';
+            const hasDay = ds.some(
+                (p: any) => Number(p.day_of_week) === wd && String(p.shift_type) === 'day' && String(p.type) === patternType,
+            );
+            const hasNight = ds.some(
+                (p: any) => Number(p.day_of_week) === wd && String(p.shift_type) === 'night' && String(p.type) === patternType,
+            );
+            map[d] = { ts, weekday: wd, isSat, isSun, isHoliday, isPast, dayBgClass, hasDay, hasNight };
+        }
+        return map;
+    }, [visibleDays, holidays, defaultShifts]);
 
     // 去年の同月同日 (YYYY-MM-DD)
     const lastYearOf = useCallback((iso: string) => {
@@ -225,6 +380,16 @@ export default function MonthEditor({
         setGrid((prev) => ({ ...prev, [userId]: { ...prev[userId], [date]: val } }));
     };
 
+    // セル変更ハンドラ: 参照を安定させてメモ化した行が無駄に再描画されないようにする（最新ロジックはrefで参照）
+    const cellChangeRef = useRef<(userId: number, date: string, val: Cell) => void>(() => {});
+    cellChangeRef.current = (userId: number, date: string, val: Cell) => {
+        setCell(userId, date, val);
+        queueSave(userId, date, val);
+    };
+    const handleCellChange = useCallback((userId: number, date: string, val: Cell) => {
+        cellChangeRef.current(userId, date, val);
+    }, []);
+
     // helper to get attendance count for a user: prefer server-provided map, then user fields, otherwise count from existingShifts for visibleDays
     const getAttendanceCount = (u: { id: number; [k: string]: unknown }) => {
         if (attendanceMap && attendanceMap[u.id] !== undefined) return attendanceMap[u.id];
@@ -280,6 +445,26 @@ export default function MonthEditor({
 
         return counts;
     };
+
+    // フッターの日別 昼/夜 合計を1パスで事前集計（描画中に Object.keys(grid) を日数×2回走査しない）
+    const footerCounts = useMemo(() => {
+        const day: Record<string, number> = {};
+        const night: Record<string, number> = {};
+        for (const d of visibleDays) {
+            day[d] = 0;
+            night[d] = 0;
+        }
+        for (const uid in grid) {
+            const row = grid[uid];
+            if (!row) continue;
+            for (const d of visibleDays) {
+                const v = row[d];
+                if (v === 'day') day[d] += 1;
+                else if (v === 'night') night[d] += 1;
+            }
+        }
+        return { day, night };
+    }, [grid, visibleDays]);
 
     const scrolledToTodayRef = useRef(false);
     // ref to store ongoing animation frames so we can cancel them
@@ -1147,64 +1332,17 @@ export default function MonthEditor({
                                         </div>
                                     </div>
 
-                                    {/* データ行 */}
+                                    {/* データ行（行単位でメモ化し、編集した行だけ再描画する） */}
                                     <div style={{ minHeight: 'calc(100vh - 300px)' }}>
                                         {users.map((u) => (
-                                            <div key={`row-${u.id}`} className="flex h-20 border-b" style={{ minHeight: '3rem' }}>
-                                                {visibleDays.map((d) => {
-                                                    const cellVal = grid[u.id]?.[d] ?? '';
-                                                    const cellBgClass =
-                                                        cellVal === 'day'
-                                                            ? 'bg-yellow-100 text-yellow-800'
-                                                            : cellVal === 'night'
-                                                              ? 'bg-blue-100 text-blue-800'
-                                                              : cellVal === 'leave'
-                                                                ? 'bg-red-100 text-red-800'
-                                                                : '';
-                                                    // determine if this date is strictly before today (local) -> disable select
-                                                    const dt = parseLocal(d);
-                                                    const isSat = dt.getDay() === 6;
-                                                    const isSun = dt.getDay() === 0;
-                                                    const isHoliday = (holidays || []).includes(d);
-                                                    const dayBgClass = isHoliday || isSun ? 'bg-red-50' : isSat ? 'bg-blue-50' : '';
-                                                    const inEmploymentPeriod = isWithinEmploymentPeriod(u, d);
-                                                    const employmentBgClass = inEmploymentPeriod ? 'bg-orange-100' : '';
-                                                    const dayStart = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
-                                                    const today = new Date();
-                                                    today.setHours(0, 0, 0, 0);
-                                                    const isPast = dayStart < today.getTime();
-                                                    return (
-                                                        <div
-                                                            key={d}
-                                                            className={`flex w-12 flex-shrink-0 items-center justify-center border-r p-1 text-center ${employmentBgClass || dayBgClass}`}
-                                                        >
-                                                            <select
-                                                                value={cellVal}
-                                                                onChange={(e) => {
-                                                                    const val = e.target.value as Cell;
-                                                                    setCell(u.id, d, val);
-                                                                    queueSave(u.id, d, val);
-                                                                }}
-                                                                className={`w-full rounded border py-1 text-xs ${cellBgClass} ${isPast ? 'cursor-not-allowed opacity-60' : ''}`}
-                                                                disabled={isPast}
-                                                                title={
-                                                                    isPast
-                                                                        ? '過去日は変更できません。\n時間を変更する場合は日間タイムラインから変更してください。'
-                                                                        : ''
-                                                                }
-                                                            >
-                                                                <option value=""> </option>
-                                                                {/* show 'day' only if a default shift exists for this date, or if it's currently selected */}
-                                                                {(hasDefaultFor(d, 'day') || cellVal === 'day') && <option value="day">昼</option>}
-                                                                {(hasDefaultFor(d, 'night') || cellVal === 'night') && (
-                                                                    <option value="night">夜</option>
-                                                                )}
-                                                                <option value="leave">休</option>
-                                                            </select>
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
+                                            <UserShiftRow
+                                                key={`row-${u.id}`}
+                                                user={u}
+                                                visibleDays={visibleDays}
+                                                dayMeta={dayMeta}
+                                                rowValues={grid[u.id]}
+                                                onChange={handleCellChange}
+                                            />
                                         ))}
                                     </div>
                                 </div>
@@ -1228,16 +1366,8 @@ export default function MonthEditor({
                             >
                                 <div className="flex" style={{ minWidth: `${visibleDays.length * 48}px` }}>
                                     {visibleDays.map((d) => {
-                                        const dayCount = Object.keys(grid).reduce((acc, uid) => {
-                                            const numericUid = Number(uid);
-                                            const v = grid[numericUid]?.[d] ?? '';
-                                            return acc + (v === 'day' ? 1 : 0);
-                                        }, 0);
-                                        const nightCount = Object.keys(grid).reduce((acc, uid) => {
-                                            const numericUid = Number(uid);
-                                            const v = grid[numericUid]?.[d] ?? '';
-                                            return acc + (v === 'night' ? 1 : 0);
-                                        }, 0);
+                                        const dayCount = footerCounts.day[d] ?? 0;
+                                        const nightCount = footerCounts.night[d] ?? 0;
                                         const lyDate = lastYearOf(d);
                                         const ly = lastYearCounts[lyDate] || { day: 0, night: 0 };
                                         return (
