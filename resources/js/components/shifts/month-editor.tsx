@@ -14,6 +14,9 @@ const WEEKDAY_LABEL_MAP: Record<string, string> = {
     '0': '日', '1': '月', '2': '火', '3': '水', '4': '木', '5': '金', '6': '土',
 };
 
+// 表示順: 月→日
+const WEEKDAY_ORDER = ['月', '火', '水', '木', '金', '土', '日'];
+
 // preferred_week_days（配列 / JSON文字列 / 二重エンコード文字列）を日本語ラベルの文字列へ
 const formatPreferredDays = (raw: unknown): string => {
     let arr: unknown[] = [];
@@ -29,6 +32,12 @@ const formatPreferredDays = (raw: unknown): string => {
         }
     }
     const labels = arr.map((d) => WEEKDAY_LABEL_MAP[String(d)] ?? String(d)).filter((s) => s !== '');
+    // 月→日の順に並べ替え（未知のラベルは末尾）
+    labels.sort((a, b) => {
+        const ia = WEEKDAY_ORDER.indexOf(a);
+        const ib = WEEKDAY_ORDER.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
     return labels.length ? labels.join('・') : 'なし';
 };
 
