@@ -1,11 +1,71 @@
 import { Button } from '@/components/ui/button';
 import Toast from '@/components/ui/toast';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Link, router } from '@inertiajs/react';
 import axios from 'axios';
 import { ArrowLeft, ArrowRight, Car, ChevronLeft, ChevronRight, Info } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 type Cell = '' | 'day' | 'night' | 'leave';
+
+// 固定休希望の曜日コード→日本語ラベル
+const WEEKDAY_LABEL_MAP: Record<string, string> = {
+    Mon: '月', Tue: '火', Wed: '水', Thu: '木', Fri: '金', Sat: '土', Sun: '日',
+    '0': '日', '1': '月', '2': '火', '3': '水', '4': '木', '5': '金', '6': '土',
+};
+
+// preferred_week_days（配列 / JSON文字列 / 二重エンコード文字列）を日本語ラベルの文字列へ
+const formatPreferredDays = (raw: unknown): string => {
+    let arr: unknown[] = [];
+    if (Array.isArray(raw)) {
+        arr = raw;
+    } else if (typeof raw === 'string' && raw.trim() !== '') {
+        try {
+            let parsed: unknown = JSON.parse(raw);
+            if (typeof parsed === 'string') parsed = JSON.parse(parsed); // 二重エンコード対策
+            arr = Array.isArray(parsed) ? parsed : [];
+        } catch {
+            arr = [];
+        }
+    }
+    const labels = arr.map((d) => WEEKDAY_LABEL_MAP[String(d)] ?? String(d)).filter((s) => s !== '');
+    return labels.length ? labels.join('・') : 'なし';
+};
+
+// 基本出勤時間の表示（00:00〜00:00 や未設定は「デフォルト設定」）
+const formatTimeRange = (start?: string | null, end?: string | null): string => {
+    const norm = (t?: string | null) => (t ? String(t).slice(0, 5) : '');
+    const s = norm(start);
+    const e = norm(end);
+    if ((!s || s === '00:00') && (!e || e === '00:00')) return 'デフォルト設定';
+    return `${s || '—'} 〜 ${e || '—'}`;
+};
+
+// ユーザー名ホバー時に表示する詳細ツールチップの中身
+const UserDetailTooltipBody = ({ user }: { user: Record<string, unknown> }) => {
+    const condition = user.employment_condition;
+    const conditionLabel = condition === 'dormitory' ? '寮' : condition === 'commute' ? '通勤' : '—';
+    const countRaw = user.preferred_week_days_count;
+    const rows: Array<{ label: string; value: ReactNode }> = [
+        { label: '採用条件', value: conditionLabel },
+        { label: '基本出勤時間', value: formatTimeRange(user.default_start_time as string, user.default_end_time as string) },
+        { label: '週休希望日数', value: countRaw !== null && countRaw !== undefined && countRaw !== '' ? `${countRaw}日` : '—' },
+        { label: '固定休希望', value: formatPreferredDays(user.preferred_week_days) },
+        { label: '勤務備考', value: (user.employment_notes as string) || '—' },
+        { label: 'メモ', value: (user.memo as string) || '—' },
+    ];
+    return (
+        <div className="space-y-1">
+            <div className="mb-1 border-b border-white/20 pb-1 text-xs font-semibold">{String(user.name ?? '')}</div>
+            {rows.map((r) => (
+                <div key={r.label} className="flex gap-2 text-[11px] leading-snug">
+                    <span className="w-20 flex-shrink-0 text-white/70">{r.label}</span>
+                    <span className="whitespace-pre-wrap break-words">{r.value}</span>
+                </div>
+            ))}
+        </div>
+    );
+};
 
 // 日付文字列(YYYY-MM-DD)をローカルタイムのDateに変換（new Date('YYYY-MM-DD') のUTC解釈を避ける）
 const isoToLocalDate = (iso: string): Date => {
@@ -1152,14 +1212,20 @@ export default function MonthEditor({
                                                         {u.season_no ?? u.id}
                                                     </span>
 
-                                                    <Link
-                                                        href={route('users.show', { user: u.id })}
-                                                        className="truncate text-sm text-blue-600 hover:underline"
-                                                        title={`ユーザー詳細: ${u.name}`}
-                                                    >
-                                                        <span className="md:hidden">{u.name.split(' ')[0] || u.name}</span>
-                                                        <span className="hidden md:inline">{u.name}</span>
-                                                    </Link>
+                                                    <Tooltip>
+                                                        <TooltipTrigger asChild>
+                                                            <Link
+                                                                href={route('users.show', { user: u.id })}
+                                                                className="truncate text-sm text-blue-600 hover:underline"
+                                                            >
+                                                                <span className="md:hidden">{u.name.split(' ')[0] || u.name}</span>
+                                                                <span className="hidden md:inline">{u.name}</span>
+                                                            </Link>
+                                                        </TooltipTrigger>
+                                                        <TooltipContent side="right" align="start" className="max-w-xs text-left">
+                                                            <UserDetailTooltipBody user={u} />
+                                                        </TooltipContent>
+                                                    </Tooltip>
                                                 </span>
                                             </div>
                                             {/* ロール */}

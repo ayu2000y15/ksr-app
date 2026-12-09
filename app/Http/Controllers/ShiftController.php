@@ -41,7 +41,22 @@ class ShiftController extends Controller
 
         // only include active users in the month editor (prefer position ordering then id)
         $viewingSeason = Season::viewing();
-        $usersQuery = User::select('id', 'name', 'position', 'season_no', 'preferred_week_days', 'has_car', 'employment_start_date', 'employment_end_date')
+        $usersQuery = User::select(
+            'id',
+            'name',
+            'position',
+            'season_no',
+            'preferred_week_days',
+            'preferred_week_days_count',
+            'has_car',
+            'employment_start_date',
+            'employment_end_date',
+            'employment_condition',
+            'default_start_time',
+            'default_end_time',
+            'employment_notes',
+            'memo',
+        )
             ->with(['roles' => function ($q) {
                 $q->select('roles.id', 'roles.name')->orderBy('roles.id');
             }])
