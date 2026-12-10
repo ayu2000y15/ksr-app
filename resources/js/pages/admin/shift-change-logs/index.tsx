@@ -13,7 +13,7 @@ import { Pencil, Search, X } from 'lucide-react';
 import React from 'react';
 
 const breadcrumbs: BreadcrumbItem[] = [
-    { title: '各種設定', href: '#' },
+    { title: 'シフト管理', href: route('shifts.index') },
     { title: 'シフト変更履歴', href: route('admin.shift-change-logs') },
 ];
 
