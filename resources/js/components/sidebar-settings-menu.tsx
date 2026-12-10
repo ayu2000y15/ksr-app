@@ -1,6 +1,6 @@
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 import { Link, usePage } from '@inertiajs/react';
-import { Calendar, CalendarRange, Clock, Key, Settings, Shield, Sliders, Users } from 'lucide-react';
+import { Calendar, CalendarRange, Clock, History, Key, Settings, Shield, Sliders, Users } from 'lucide-react';
 import * as React from 'react';
 
 // 各種設定メニューに表示可能な項目があるかチェックするカスタムフック
@@ -20,6 +20,7 @@ export function useHasVisibleSettingsItems() {
         { permission: 'user_shift_setting.view' },
         { permission: 'holiday.view' },
         { permission: 'activitylog.view' },
+        { permission: 'shift.view' },
     ];
 
     // いずれかの権限があればtrue
@@ -42,6 +43,7 @@ export function SidebarSettingsMenu({ isCollapsed, currentPath }: { isCollapsed:
         { title: 'シーズン管理', href: '/admin/seasons', icon: CalendarRange, permission: null, superAdminOnly: true },
         { title: 'その他', href: '/admin/other-settings', icon: Settings, permission: null, superAdminOnly: true },
         { title: '活動ログ', href: '/admin/activity-logs', icon: Calendar, permission: 'activitylog.view' },
+        { title: 'シフト変更履歴', href: '/admin/shift-change-logs', icon: History, permission: 'shift.view' },
     ];
     return (
         <SidebarMenu>

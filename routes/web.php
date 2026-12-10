@@ -307,6 +307,10 @@ Route::middleware(['auth', EnsureNotRetired::class, EnsurePasswordChanged::class
     // Activity log admin page
     Route::get('/admin/activity-logs', [App\Http\Controllers\Admin\ActivityLogController::class, 'index'])->name('admin.activity-logs');
 
+    // シフト変更履歴
+    Route::get('/admin/shift-change-logs', [App\Http\Controllers\Admin\ShiftChangeLogController::class, 'index'])->name('admin.shift-change-logs');
+    Route::patch('/admin/shift-change-logs/{shiftChangeLog}/memo', [App\Http\Controllers\Admin\ShiftChangeLogController::class, 'updateMemo'])->name('admin.shift-change-logs.memo');
+
     // 日報ページ（Inertia）
     Route::get('/daily-reports', [App\Http\Controllers\DailyReportController::class, 'indexPage'])->name('daily_reports.index');
     // 日次ノート（Inertia） — 1日1シートの共有ノート

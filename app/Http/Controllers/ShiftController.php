@@ -7,6 +7,7 @@ use App\Models\Holiday;
 use App\Models\User;
 use App\Models\DefaultShift;
 use App\Models\ShiftDetail;
+use App\Models\ShiftChangeLog;
 use App\Models\Season;
 use Carbon\Carbon;
 use Inertia\Inertia;
@@ -328,6 +329,9 @@ class ShiftController extends Controller
             $dateObj = Carbon::parse($entry['date']);
             $weekday = (int) $dateObj->dayOfWeek;
 
+            // 変更前の状態を記録（履歴用）
+            $fromState = $this->currentShiftState($entry['user_id'], $entry['date']);
+
             // Parse preferred weekly holidays (same logic as autoRegisterEmploymentPeriod)
             $prefsRaw = $user->preferred_week_days ?? [];
             if (!is_array($prefsRaw) && is_string($prefsRaw)) {
@@ -388,6 +392,7 @@ class ShiftController extends Controller
                     ShiftDetail::where('user_id', $entry['user_id'])->whereRaw('date(date) = ?', [$entry['date']])->delete();
                     $existingShift->delete();
                 }
+                $this->logShiftChange($entry['user_id'], $entry['date'], $fromState, 'none', 'manual');
                 continue;
             }
 
@@ -437,6 +442,10 @@ class ShiftController extends Controller
                     $shift->update(['is_published' => true]);
                 }
             }
+
+            // 変更後の状態を記録（履歴用）
+            $toState = $this->currentShiftState($entry['user_id'], $entry['date']);
+            $this->logShiftChange($entry['user_id'], $entry['date'], $fromState, $toState, 'manual');
         }
 
         // If request expects JSON (axios/ajax), return a JSON response so frontend can handle it.
@@ -466,6 +475,8 @@ class ShiftController extends Controller
             'date' => 'required|date',
         ]);
 
+        $fromState = $this->currentShiftState($data['user_id'], $data['date']);
+
         $shift = Shift::where('user_id', $data['user_id'])->whereRaw('date(date) = ?', [$data['date']])->first();
         if ($shift) {
             $shift->update(['shift_type' => 'leave']);
@@ -475,6 +486,8 @@ class ShiftController extends Controller
 
         // For a leave day, remove any shift_details for that user/date (work, break, scheduled, actual)
         ShiftDetail::where('user_id', $data['user_id'])->whereRaw('date(date) = ?', [$data['date']])->delete();
+
+        $this->logShiftChange($data['user_id'], $data['date'], $fromState, 'leave', 'mark_break');
 
         if ($request->expectsJson() || $request->ajax()) {
             return response()->json(['message' => '休に変更しました。'], 200);
@@ -719,6 +732,44 @@ class ShiftController extends Controller
         }
 
         return Redirect::back()->with('success', '休を解除しました。');
+    }
+
+    /**
+     * 指定ユーザー・日付の現在のシフト状態を返す（none / day / night / leave）。
+     */
+    protected function currentShiftState($userId, $date): string
+    {
+        $shift = Shift::where('user_id', $userId)->whereRaw('date(date) = ?', [$date])->first();
+        if (!$shift) {
+            return 'none';
+        }
+        return $shift->shift_type ?: 'none';
+    }
+
+    /**
+     * シフトの状態変化を変更履歴（shift_change_logs）に記録する。
+     * from と to が同じ（＝実質変化なし）場合は記録しない。
+     */
+    protected function logShiftChange($userId, $date, ?string $from, ?string $to, string $source = 'manual'): void
+    {
+        $from = $from ?: 'none';
+        $to = $to ?: 'none';
+        if ($from === $to) {
+            return;
+        }
+
+        try {
+            ShiftChangeLog::create([
+                'causer_id' => Auth::id(),
+                'user_id' => $userId,
+                'shift_date' => Carbon::parse($date)->toDateString(),
+                'from_state' => $from,
+                'to_state' => $to,
+                'source' => $source,
+            ]);
+        } catch (\Throwable $e) {
+            \Log::error('logShiftChange failed', ['user_id' => $userId, 'date' => $date, 'error' => $e->getMessage()]);
+        }
     }
 
     /**
@@ -1265,6 +1316,7 @@ class ShiftController extends Controller
                     });
 
                     $createdCount++;
+                    $this->logShiftChange($u->id, $ymd, 'none', 'day', 'auto_register');
                     $results[] = [
                         'user_id' => $u->id,
                         'user_name' => $userName,
@@ -1486,6 +1538,7 @@ class ShiftController extends Controller
                     });
 
                     $createdCount++;
+                    $this->logShiftChange($uid, $ymd, 'none', 'day', 'auto_register_selected');
                     $results[] = [
                         'user_id' => $uid,
                         'user_name' => $userName,
@@ -1581,6 +1634,7 @@ class ShiftController extends Controller
                     });
 
                     $clearedCount++;
+                    $this->logShiftChange($uid, $ymd, $clearedType, 'none', 'clear_selected');
                     $wk = (int) Carbon::parse($ymd)->dayOfWeek;
                     $results[] = [
                         'user_id' => $uid,

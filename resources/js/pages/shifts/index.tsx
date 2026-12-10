@@ -365,6 +365,22 @@ export default function Index({ shifts: initialShifts, queryParams = {} }: PageP
                             昨年参考
                         </Button>
 
+                        {canView && (
+                            <Button
+                                aria-label="変更履歴"
+                                variant="outline"
+                                onClick={() => {
+                                    try {
+                                        router.get(route('admin.shift-change-logs'));
+                                    } catch (e) {
+                                        // noop
+                                    }
+                                }}
+                            >
+                                変更履歴
+                            </Button>
+                        )}
+
                         <Button
                             aria-label="ユーザー別統計"
                             variant="outline"
